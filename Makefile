@@ -14,8 +14,8 @@ samples:
 test:
 	$(BIN)/python -m pytest
 
-# Real gunicorn HTTP trial: restore + missing-volume retry (add SIZE_MIB=300
-# to also run the 300 MiB memory check; default includes the 300 MiB check).
+# Real gunicorn HTTP trial: restore + missing-volume retry, 300 MiB memory
+# check, and bad-region registration interleaved with a running build.
 verify:
 	$(BIN)/python scripts/verify_e2e.py --size-mib $(or $(SIZE_MIB),300)
 

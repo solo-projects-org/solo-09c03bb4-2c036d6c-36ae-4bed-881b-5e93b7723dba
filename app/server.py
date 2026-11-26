@@ -23,8 +23,11 @@ from flask import (
 from .core import (
     CoreError,
     SessionStore,
+    add_bad_region,
     build_package,
+    list_bad_regions,
     open_session,
+    remove_bad_region,
     valid_sid,
 )
 from .digestutil import normalize_record_id, short_id
@@ -32,6 +35,50 @@ from .sample_data import DEMO_LABELS, DEMO_SELECTION, load_demo_set
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+
+
+def _demo_bad_region(store: SessionStore, volume: Dict[str, Any]) -> Dict[str, Any]:
+    """Register a deterministic bad region inside the demo revisit volume.
+
+    The range is computed from the record's real byte extent (WARC header
+    length + data-block length from the index) rather than being hard-coded,
+    so if the sample generator changes, the demo still hits a record.
+    """
+    from .core import read_record_extent
+    from .digestutil import normalize_record_id as _norm
+    from .sample_data import REV_HOME
+
+    index = store.load_index()
+    entry = index["records"].get(_norm(REV_HOME))
+    if entry:
+        loc = next(
+            (
+                l
+                for l in entry.get("locations") or []
+                if l.get("volume_id") == volume["id"]
+            ),
+            None,
+        )
+        if loc:
+            header_len = loc.get("header_len")
+            block_len = loc.get("block_len")
+            if not isinstance(header_len, int) or not isinstance(block_len, int):
+                header_len, block_len = read_record_extent(
+                    store.volume_path(volume), int(loc["offset"])
+                )
+            block_start = int(loc["offset"]) + header_len
+            start = block_start + min(10, max(0, block_len - 8))
+            end = min(block_start + block_len, start + 8)
+            if end > start:
+                return add_bad_region(
+                    store,
+                    volume["id"],
+                    start,
+                    end,
+                    "演示：复访卷内一段模拟坏区（数据块）",
+                )
+    # Fallback: a small range at the very start of the file.
+    return add_bad_region(store, volume["id"], 0, min(8, volume["size"]), "演示坏区")
 
 
 def create_app(base_dir: Optional[str] = None) -> Flask:
@@ -97,6 +144,28 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
         other_rows = [r for r in records if r.get("type") != "revisit"]
 
         result = store.current_result()
+        bad_regions = list_bad_regions(store)
+        regions_by_volume: Dict[str, List[Dict[str, Any]]] = {}
+        for region in bad_regions:
+            regions_by_volume.setdefault(region["volume_id"], []).append(region)
+        damaged_roots = set()
+        damaged_record_keys = set()
+        if report:
+            for affected in report.get("affected_revisits") or []:
+                if affected.get("record_key"):
+                    damaged_roots.add(affected["record_key"])
+            for hit in report.get("damage_hits") or []:
+                if hit.get("record_key"):
+                    damaged_record_keys.add(hit["record_key"])
+        chain_rows = []
+        for chain in (report or {}).get("damage_chains") or []:
+            chain_rows.append(
+                {
+                    "root_id": chain.get("root_id"),
+                    "root_key": chain.get("root_key"),
+                    "rows": chain.get("chain") or [],
+                }
+            )
         return {
             "sid": store.sid,
             "meta": meta,
@@ -107,8 +176,12 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
             "selected": selected,
             "report": report,
             "result": result,
-            "error_keys": error_keys,
+            "error_keys": error_keys | damaged_record_keys,
             "error_record_ids": error_record_ids,
+            "bad_regions": bad_regions,
+            "regions_by_volume": regions_by_volume,
+            "damaged_roots": damaged_roots,
+            "damage_chain_rows": chain_rows,
             "demo_labels": DEMO_LABELS,
             "active_nav": "home",
         }
@@ -133,6 +206,11 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
     def session_page(sid: str):
         store = store_for(sid)
         ctx = page_context(store)
+        ctx["notice"] = {
+            "region_added": request.args.get("region_added") or "",
+            "region_removed": request.args.get("region_removed") or "",
+            "damage_error": request.args.get("damage_error") or "",
+        }
         return render_template("index.html", **ctx)
 
     # ------------------------------------------------------------ HTML actions
@@ -168,6 +246,52 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
         build_package(store, meta.get("selection") or [])
         return redirect(url_for("session_page", sid=sid) + "#report")
 
+    # ------------------------------------------------------ bad-region actions
+
+    def _parse_offset(raw: str, label: str) -> int:
+        text = (raw or "").strip().replace("_", "")
+        if not text:
+            raise CoreError(f"{label}不能为空（字节偏移从 0 起算）")
+        try:
+            if text.lower().startswith("0x"):
+                value = int(text, 16)
+            else:
+                value = int(text, 10)
+        except ValueError:
+            raise CoreError(f"{label}不是合法整数：{raw}")
+        return value
+
+    @app.post("/s/<sid>/damage")
+    def damage_add(sid: str):
+        store = store_for(sid)
+        volume_id = request.form.get("volume_id") or ""
+        note = request.form.get("note") or ""
+        try:
+            start = _parse_offset(request.form.get("start", ""), "起点偏移")
+            end = _parse_offset(request.form.get("end", ""), "终点偏移")
+            region = add_bad_region(store, volume_id, start, end, note)
+            target = url_for(
+                "session_page", sid=sid, region_added=region["id"]
+            ) + "#damage"
+            return redirect(target)
+        except CoreError as exc:
+            target = url_for(
+                "session_page", sid=sid, damage_error=str(exc)
+            ) + "#damage"
+            return redirect(target)
+
+    @app.post("/s/<sid>/damage/<region_id>/delete")
+    def damage_delete(sid: str, region_id: str):
+        store = store_for(sid)
+        removed = remove_bad_region(store, region_id)
+        target = url_for(
+            "session_page",
+            sid=sid,
+            region_removed=region_id if removed else "",
+            damage_error="" if removed else f"没有找到坏区 {region_id}",
+        ) + "#damage"
+        return redirect(target)
+
     @app.post("/s/<sid>/demo/<set_name>")
     def demo(sid: str, set_name: str):
         store = store_for(sid)
@@ -186,6 +310,29 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
             if request.form.get("build", "1") != "0" and selection:
                 build_package(store, selection)
         return redirect(url_for("session_page", sid=sid) + "#report")
+
+    @app.post("/s/<sid>/demo/damage")
+    def demo_damage(sid: str):
+        """Demo: load the good two volumes, select all, register a bad region,
+        then build.  Shows the refusal naming record/volume/region."""
+        store = store_for(sid)
+        with store.lock():
+            load_demo_set(store, "good")
+            store.save_selection(DEMO_SELECTION["good"])
+        # Registration only takes the damage lock, exactly like the UI form.
+        index = store.load_index()
+        vol = next(
+            (v for v in index["volumes"] if "vol1" in v["filename"]), None
+        )
+        if vol:
+            region = _demo_bad_region(store, vol)
+            if request.form.get("build", "1") != "0":
+                build_package(store, DEMO_SELECTION["good"])
+            target = url_for(
+                "session_page", sid=sid, region_added=region["id"]
+            ) + "#report"
+            return redirect(target)
+        return redirect(url_for("session_page", sid=sid) + "#damage")
 
     @app.post("/s/<sid>/reset")
     def reset(sid: str):
@@ -226,6 +373,7 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
         meta = store.load_meta()
         index = store.load_index()
         result = store.current_result()
+        bad_regions = list_bad_regions(store)
         return jsonify(
             {
                 "sid": sid,
@@ -233,6 +381,7 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
                 "volumes": index.get("volumes", []),
                 "records": list(index.get("records", {}).values()),
                 "last_report": meta.get("last_report"),
+                "bad_regions": bad_regions,
                 "download_url": (
                     url_for("download", sid=sid, _external=True) if result else None
                 ),
@@ -261,6 +410,26 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
         store = store_for(sid)
         payload = request.get_json(silent=True) or {}
         set_name = payload.get("set") or request.form.get("set") or "good"
+        if set_name == "damage":
+            with store.lock():
+                load_demo_set(store, "good")
+                store.save_selection(DEMO_SELECTION["good"])
+            index = store.load_index()
+            vol = next(
+                (v for v in index["volumes"] if "vol1" in v["filename"]), None
+            )
+            region = _demo_bad_region(store, vol) if vol else None
+            report = None
+            if payload.get("build", True):
+                report = build_package(store, DEMO_SELECTION["good"])
+            return jsonify(
+                {
+                    "ok": True,
+                    "volumes": 2,
+                    "region": region,
+                    "report": report,
+                }
+            )
         if set_name not in DEMO_LABELS:
             return jsonify({"ok": False, "error": f"未知演示集合 {set_name}"}), 404
         with store.lock():
@@ -272,6 +441,50 @@ def create_app(base_dir: Optional[str] = None) -> Flask:
             if payload.get("build", True):
                 report = build_package(store, selection)
         return jsonify({"ok": True, "volumes": len(vols), "report": report})
+
+    # ------------------------------------------------- bad-region JSON API
+
+    def _json_offset(payload: Dict[str, Any], *names: str) -> int:
+        for name in names:
+            if name in payload and payload[name] is not None:
+                value = payload[name]
+                if isinstance(value, bool):
+                    raise CoreError(f"{name} 必须是整数")
+                if isinstance(value, int):
+                    return value
+                return _parse_offset(str(value), name)
+        raise CoreError("必须提供整数 start 与 end（字节偏移，含起不含止）")
+
+    @app.get("/api/sessions/<sid>/damage")
+    def api_damage_list(sid: str):
+        store = store_for(sid)
+        return jsonify(
+            {
+                "sid": sid,
+                "regions": list_bad_regions(store),
+            }
+        )
+
+    @app.post("/api/sessions/<sid>/damage")
+    def api_damage_add(sid: str):
+        store = store_for(sid)
+        payload = request.get_json(silent=True) or {}
+        volume_id = payload.get("volume_id") or request.form.get("volume_id") or ""
+        note = payload.get("note") or request.form.get("note") or ""
+        try:
+            start = _json_offset(payload, "start")
+            end = _json_offset(payload, "end")
+            region = add_bad_region(store, volume_id, start, end, note)
+        except CoreError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "region": region}), 201
+
+    @app.delete("/api/sessions/<sid>/damage/<region_id>")
+    def api_damage_delete(sid: str, region_id: str):
+        store = store_for(sid)
+        if not remove_bad_region(store, region_id):
+            return jsonify({"ok": False, "error": f"没有找到坏区 {region_id}"}), 404
+        return jsonify({"ok": True, "removed": region_id})
 
     @app.post("/api/sessions/<sid>/build")
     def api_build(sid: str):

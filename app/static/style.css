@@ -207,6 +207,50 @@ body {
 .error-item .badge { flex: 0 0 auto; font-family: var(--mono); }
 .warnings { margin-top: 14px; font-size: 13px; }
 .warnings summary { cursor: pointer; color: var(--warn-text); font-weight: 600; }
+
+/* bad-region reporting */
+.damage-summary { margin: 16px 0 0; padding: 14px 16px; background: #fff; border: 1px solid #e6c2b9; border-radius: 8px; }
+.damage-summary h3 { margin: 0 0 8px; font-size: 14px; color: var(--err-text); }
+.damage-summary h3 + * { margin-top: 0; }
+.damage-summary > h3:not(:first-child) { margin-top: 16px; }
+.affected-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.affected-list li { background: var(--err-bg); border: 1px solid #ecc9c1; border-radius: 6px; padding: 5px 10px; color: var(--err-text); }
+.damage-table td, .damage-table th { font-size: 12.5px; }
+.chain-block { margin: 10px 0; padding: 10px 12px; background: #fbf7ec; border: 1px solid var(--line); border-radius: 8px; }
+.chain-root { margin-bottom: 8px; }
+.chain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: chain; }
+.chain-node { display: block; padding: 7px 10px 7px 34px; position: relative; background: #fff; border: 1px solid var(--line); border-radius: 7px; }
+.chain-node::before {
+  counter-increment: chain; content: counter(chain);
+  position: absolute; left: 8px; top: 8px;
+  width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center;
+  background: #e7ddc8; color: #6a5a38; font-size: 11px; font-weight: 700;
+}
+.chain-hit { border-color: var(--err-line); background: #fdf3f1; }
+.chain-hit::before { background: var(--err-line); color: #fff; }
+
+.damage-fields { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
+.damage-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--ink-soft); }
+.damage-fields .damage-note { flex: 1 1 220px; min-width: 180px; }
+.damage-fields select, .damage-fields input {
+  font: inherit; font-size: 13.5px; font-weight: 400; color: var(--ink);
+  padding: 7px 9px; border: 1px solid #cdbd9b; border-radius: 7px; background: #fff;
+  min-width: 130px;
+}
+.damage-fields input[name=start], .damage-fields input[name=end] { width: 140px; font-family: var(--mono); }
+.damage-fields select:focus, .damage-fields input:focus { outline: 2px solid #d9b98e; outline-offset: 1px; }
+.api-hint-box { margin-top: 12px; }
+.api-hint-box summary { cursor: pointer; font-weight: 600; color: var(--ink-soft); font-size: 13px; }
+
+.notice {
+  border-radius: 8px; padding: 10px 14px; font-size: 13.5px;
+  margin: 10px 0; border: 1px solid transparent;
+}
+.notice code { font-family: var(--mono); font-size: .9em; }
+.notice-ok { background: var(--ok-bg); border-color: #b9d3b0; color: var(--ok-text); }
+.notice-err { background: var(--err-bg); border-color: #e2aaa0; color: var(--err-text); }
+.notice-warn { background: var(--warn-bg); border-color: #e3c483; color: var(--warn-text); }
+.btn-inline { padding: 4px 12px; font-size: 12.5px; margin-left: 10px; vertical-align: middle; }
 .other-records { margin-top: 16px; }
 .other-records summary { cursor: pointer; font-weight: 600; color: var(--ink-soft); padding: 6px 0; }
 .api-hint { background: #fbf7ec; }

@@ -47,6 +47,76 @@
         <p>没有产生可下载文件。请按下列记录号补齐缺卷 / 修正后，沿用原勾选重试。</p>
       </div>
     </div>
+    {% if report.damaged %}
+    <div class="damage-summary">
+      <h3>① 受坏区影响的所选复访（{{ report.affected_revisits|length }} 条）</h3>
+      <ul class="affected-list">
+        {% for a in report.affected_revisits %}
+        <li class="mono small break-all">✕ {{ a.record_id }}</li>
+        {% endfor %}
+      </ul>
+      <h3>② 命中的记录 / 卷 / 坏区</h3>
+      <div class="table-scroll">
+        <table class="table compact damage-table">
+          <thead>
+            <tr>
+              <th>命中的记录号</th>
+              <th>相交部位</th>
+              <th>记录所在卷</th>
+              <th>卷内坏区（字节，含起不含止）</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for h in report.damage_hits %}
+            <tr>
+              <td class="mono small break-all">{{ h.record_id }}
+                {% if h.damage_phase == 'commit' %}<span class="badge badge-warn">生成期间新登记</span>{% endif %}
+              </td>
+              <td class="small nowrap">
+                {% if h.part == 'header' %}WARC 头{% else %}数据块{% endif %}
+                <div class="muted mono tiny">{{ h.part_range[0] }}–{{ h.part_range[1] }}</div>
+              </td>
+              <td class="small break">{{ h.volume_name }}
+                <div class="muted mono tiny">记录偏移 {{ h.offset }}</div>
+              </td>
+              <td class="mono small nowrap">{{ h.region_id }}: {{ h.region_start }}–{{ h.region_end }}
+                <div class="muted tiny">区间 [{{ h.region_start }}, {{ h.region_end }})</div>
+              </td>
+              <td class="small">{{ h.region_note or '—' }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if damage_chain_rows %}
+      <h3>③ 整条复访引用链核对（按实际取用的卷与位置）</h3>
+      {% for chain in damage_chain_rows %}
+      <div class="chain-block">
+        <div class="chain-root small">所选复访 <span class="mono">{{ chain.root_id }}</span></div>
+        <ol class="chain-list">
+          {% for row in chain.rows %}
+          <li class="chain-node {% if row.hit_parts %}chain-hit{% endif %}">
+            <span class="badge {{ 'badge-err' if row.hit_parts else ('badge-type' if row.type == 'response' else 'badge-info') }}">{{ row.type }}</span>
+            <span class="mono small break-all">{{ row.record_id }}</span>
+            <div class="small muted">
+              取自卷「{{ row.volume_name or '—' }}」，记录偏移 {{ row.offset if row.offset is not none else '—' }}
+              {% if row.header_range %}；WARC 头 {{ row.header_range[0] }}–{{ row.header_range[1] }}
+              {% if row.block_range %}，数据块 {{ row.block_range[0] }}–{{ row.block_range[1] }}{% endif %}{% endif %}
+            </div>
+            {% if row.hit_parts %}
+            <div class="small error-text">{% for hp in row.hit_parts %}⟂ {{ hp }}{% if not loop.last %}；{% endif %}{% endfor %}</div>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+      </div>
+      {% endfor %}
+      {% endif %}
+      <p class="hint">坏区只影响其所在卷。同一记录若在健康卷里还有副本，包会从该副本取用，不受另一卷坏区影响。</p>
+    </div>
+    {% endif %}
     <ul class="error-list">
       {% for e in report.errors %}
       <li class="error-item">
@@ -60,7 +130,29 @@
         <button class="btn btn-primary" type="submit">↻ 按原选择重试（{{ meta.selection|length }} 条）</button>
       </form>
       <a class="btn btn-ghost" href="#upload">↑ 去补齐缺卷</a>
+      <a class="btn btn-ghost" href="#damage">去坏区登记</a>
     </div>
+  </div>
+  {% endif %}
+
+  {% if notice.region_added %}
+  <div class="notice notice-ok">已登记坏区 <code>{{ notice.region_added }}</code>。尚未发布的整包会立即按新坏区核对；已发布的包保持不变。</div>
+  {% endif %}
+  {% if notice.region_removed %}
+  <div class="notice notice-ok">已移除坏区 <code>{{ notice.region_removed }}</code>。</div>
+  {% endif %}
+  {% if notice.damage_error %}
+  <div class="notice notice-err">坏区登记失败：{{ notice.damage_error }}</div>
+  {% endif %}
+  {% if result and report and not report.ok %}
+  <div class="notice notice-warn">
+    当前仍可下载上次成功发布的包 <code>{{ result.download_name }}</code>（构建于 {{ result.built_at }}）。新登记的坏区不会撤下已发布的包。
+    <a class="btn btn-ghost btn-inline" href="{{ url_for('download', sid=sid) }}">⬇ 下载已发布的包</a>
+  </div>
+  {% endif %}
+  {% if result and not report %}
+  <div class="notice notice-ok">
+    已有可下载的交接包 <code>{{ result.download_name }}</code>（{{ result.record_count }} 条，构建于 {{ result.built_at }}）。
   </div>
   {% endif %}
 </section>
@@ -86,20 +178,25 @@
       <h3>已载入卷（{{ volumes|length }}）</h3>
       {% if volumes %}
       <table class="table compact">
-        <thead><tr><th>卷文件</th><th>大小</th><th>记录数</th><th>状态</th></tr></thead>
+        <thead><tr><th>卷文件</th><th>大小</th><th>记录数</th><th>坏区</th><th>状态</th></tr></thead>
         <tbody>
         {% for v in volumes %}
           <tr>
             <td class="break">{{ v.filename }}</td>
             <td class="nowrap">{{ byte_size(v.size) }}</td>
             <td class="num">{{ v.record_count }}</td>
+            <td class="num">
+              {% if regions_by_volume.get(v.id) %}
+                <span class="badge badge-err">{{ regions_by_volume[v.id]|length }} 处</span>
+              {% else %}<span class="muted">—</span>{% endif %}
+            </td>
             <td>
               {% if v.error %}<span class="badge badge-err" title="{{ v.error }}">解析异常</span>
               {% else %}<span class="badge badge-ok">已扫描</span>{% endif %}
               {% if v.warnings %}<span class="badge badge-warn" title="{{ v.warnings|join('; ') }}">{{ v.warnings|length }} 警告</span>{% endif %}
             </td>
           </tr>
-          {% if v.error %}<tr class="sub-row"><td colspan="4" class="error-text small">{{ v.error }}</td></tr>{% endif %}
+          {% if v.error %}<tr class="sub-row"><td colspan="5" class="error-text small">{{ v.error }}</td></tr>{% endif %}
         {% endfor %}
         </tbody>
       </table>
@@ -130,12 +227,87 @@
       <form method="post" action="{{ url_for('demo', sid=sid, set_name='broken') }}">
         <button class="btn btn-outline btn-danger-outline" type="submit">▶ {{ demo_labels['broken'] }}</button>
       </form>
+      <form method="post" action="{{ url_for('demo_damage', sid=sid) }}">
+        <button class="btn btn-outline btn-danger-outline" type="submit">▶ 坏区演练：载入两卷并登记坏区后打包</button>
+      </form>
     </div>
     <div class="demo-flow hint">
-      推荐演练：点“缺卷演练”→ 看到缺引用错误与记录号 → 点“补齐缺卷”→ 整包成功 → 下载并用 warcio 核对。
+      推荐演练：点“缺卷演练”→ 看到缺引用错误与记录号 → 点“补齐缺卷”→ 整包成功 → 下载并用 warcio 核对。<br>
+      坏区演练：先成功打包，再登记复访卷内一段坏区并重试，页面会列出受影响复访、命中记录号、卷与坏区。
     </div>
   </section>
 </div>
+
+{# ---------------- bad-region registry ---------------- #}
+<section class="card" id="damage">
+  <h2 class="card-title">卷内坏区登记（{{ bad_regions|length }}）</h2>
+  <p class="hint">档案员拿到卷内坏区报告后可在此登记。字节偏移<strong>从 0 起算</strong>，区间<strong>含起不含止</strong>
+    （<code>[start, end)</code>）。登记只写坏区清单，不重传、不重扫整卷；重启后保留。
+    登记可在整包生成期间进行：尚未发布的包会按新坏区核对，无关坏区不会中断或重做生成；已发布的包不会因此撤下。</p>
+
+  {% if volumes %}
+  <form method="post" action="{{ url_for('damage_add', sid=sid) }}" class="damage-form">
+    <div class="damage-fields">
+      <label>卷
+        <select name="volume_id" required>
+          {% for v in volumes %}
+          <option value="{{ v.id }}">{{ v.filename }}（{{ byte_size(v.size) }} 字节）</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>起点偏移 start（含）
+        <input type="text" name="start" inputmode="numeric" placeholder="例如 600" required>
+      </label>
+      <label>终点偏移 end（不含）
+        <input type="text" name="end" inputmode="numeric" placeholder="例如 620" required>
+      </label>
+      <label class="damage-note">备注（可选）
+        <input type="text" name="note" maxlength="500" placeholder="坏区登记单号 / 说明">
+      </label>
+      <button class="btn btn-accent" type="submit">登记坏区</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="empty">请先上传 WARC 卷，再登记该卷内的坏区。</p>
+  {% endif %}
+
+  {% if bad_regions %}
+  <div class="table-scroll">
+    <table class="table compact">
+      <thead><tr><th>编号</th><th>卷</th><th>坏区（含起不含止）</th><th>备注</th><th>登记时间</th><th></th></tr></thead>
+      <tbody>
+      {% for r in bad_regions %}
+        <tr>
+          <td class="mono nowrap">{{ r.id }}</td>
+          <td class="small break">{{ r.volume_name or r.volume_id }}
+            {% if not r.volume_present %}<span class="badge badge-warn">卷已不在会话</span>{% endif %}
+          </td>
+          <td class="mono nowrap">[{{ r.start }}, {{ r.end }})</td>
+          <td class="small">{{ r.note or '—' }}</td>
+          <td class="mono small muted nowrap">{{ r.registered_at }}</td>
+          <td>
+            <form method="post" action="{{ url_for('damage_delete', sid=sid, region_id=r.id) }}"
+                  onsubmit="return confirm('移除坏区 {{ r.id }}？');">
+              <button class="btn btn-link-danger" type="submit">移除</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">还没有登记坏区。</p>
+  {% endif %}
+
+  <details class="api-hint-box">
+    <summary>JSON 接口</summary>
+    <p class="hint mono small">GET <code>/api/sessions/{{ sid }}/damage</code> 查看；
+      POST <code>/api/sessions/{{ sid }}/damage</code>，JSON
+      <code>{"volume_id":"…","start":600,"end":620,"note":"…"}</code> 登记；
+      DELETE <code>/api/sessions/{{ sid }}/damage/&lt;region_id&gt;</code> 移除。</p>
+  </details>
+</section>
 
 {# ---------------- revisit selection table ---------------- #}
 <section class="card" id="records">
@@ -173,6 +345,7 @@
             </td>
             <td class="mono small break-all">{{ r.id }}
               {% if r.key in error_keys %}<span class="badge badge-err">出错记录</span>{% endif %}
+              {% if r.key in damaged_roots %}<span class="badge badge-err">坏区影响</span>{% endif %}
               {% if r.http and not r.http.supported %}
                 <span class="badge badge-warn" title="{{ r.http.reasons|join(',') }}">分块/压缩·不处理</span>
               {% endif %}
@@ -243,7 +416,8 @@
   <h2 class="card-title">接口与核对</h2>
   <p class="hint">自动化接口：<code>POST /api/sessions</code> 建会话，<code>POST /api/sessions/&lt;sid&gt;/volumes</code> 传卷，
   <code>POST /api/sessions/&lt;sid&gt;/build</code> 提交 <code>{"record_ids":[...]}</code>，成功后访问返回的 <code>download_url</code>。
-  可用 warcio <code>ArchiveIterator</code> 逐条解析下载包核对记录号、网址、时间、状态行、响应头与正文 SHA-1。</p>
+  可用 warcio <code>ArchiveIterator</code> 逐条解析下载包核对记录号、网址、时间、状态行、响应头与正文 SHA-1。
+  坏区登记接口见上方“卷内坏区登记”的 JSON 说明。</p>
 </section>
 
 {% endblock %}

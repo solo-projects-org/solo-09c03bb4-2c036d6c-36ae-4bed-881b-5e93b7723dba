@@ -5,13 +5,23 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import threading
+import time
 
 import pytest
 from warcio.archiveiterator import ArchiveIterator
 from warcio.statusandheaders import StatusAndHeaders
 from warcio.warcwriter import WARCWriter
 
-from app.core import SessionStore, build_package
+from app.core import (
+    CoreError,
+    SessionStore,
+    add_bad_region,
+    build_package,
+    list_bad_regions,
+    read_record_extent,
+    remove_bad_region,
+)
 from app.digestutil import normalize_record_id
 from app.sample_data import (
     BAD_CHUNKED,
@@ -24,6 +34,7 @@ from app.sample_data import (
     HOME_BODY,
     NEWS_BODY,
     ABOUT_BODY,
+    ORIG_HOME,
     REV_ABOUT,
     REV_HOME,
     REV_HOME_LATER,
@@ -512,3 +523,389 @@ def test_html_missing_and_broken_views_render(client):
     assert "digest-mismatch" in text
     assert "unsupported-http-coding" in text
     assert "44444444-0000-4000-8000-000000000003" in text  # cycle record id
+
+
+# --------------------------------------------------------------------------- #
+# bad-region registry
+# --------------------------------------------------------------------------- #
+
+
+def record_ranges(store, key):
+    """Return the header/block byte ranges for a record in the session."""
+    index = store.load_index()
+    entry = index["records"][normalize_record_id(key)]
+    loc = entry["locations"][0]
+    volume = next(v for v in index["volumes"] if v["id"] == loc["volume_id"])
+    return loc["offset"], entry["header_len"], entry["block_len"], volume
+
+
+def test_bad_region_registration_validates_and_persists(paths):
+    store = make_store(paths, "damagesession01")
+    vol = store.import_volume_path(paths["samples"]["demo-vol1-revisits.warc"])
+
+    with pytest.raises(CoreError):
+        add_bad_region(store, vol["id"], -1, 10)
+    with pytest.raises(CoreError):
+        add_bad_region(store, vol["id"], 10, 10)  # empty [10, 10)
+    with pytest.raises(CoreError):
+        add_bad_region(store, vol["id"], 20, 10)  # inverted
+    with pytest.raises(CoreError):
+        add_bad_region(store, vol["id"], 0, vol["size"] + 1)  # beyond the file
+    with pytest.raises(CoreError):
+        add_bad_region(store, "vdoesnotexist", 0, 4)
+
+    region = add_bad_region(store, vol["id"], 600, 620, "登记单 B-17")
+    assert region["start"] == 600 and region["end"] == 620
+    assert region["volume_name"] == "demo-vol1-revisits.warc"
+
+    # Re-opening the store (a process restart) must still see the region.
+    reopened = SessionStore(paths["data"], "damagesession01")
+    regions = list_bad_regions(reopened)
+    assert len(regions) == 1
+    assert regions[0]["start"] == 600 and regions[0]["end"] == 620
+    assert regions[0]["note"] == "登记单 B-17"
+
+    # Identical re-registration is idempotent; removal is persisted too.
+    add_bad_region(reopened, vol["id"], 600, 620, "登记单 B-17")
+    assert len(list_bad_regions(reopened)) == 1
+    assert remove_bad_region(reopened, region["id"]) is True
+    assert list_bad_regions(SessionStore(paths["data"], "damagesession01")) == []
+
+
+def test_bad_region_in_warc_header_refuses_package(paths):
+    store = make_store(paths, "damagesession02")
+    load_good_volumes(store, paths)
+    offset, header_len, block_len, volume = record_ranges(store, REV_HOME)
+
+    # A region wholly inside REV_HOME's WARC header intersects the header.
+    region = add_bad_region(store, volume["id"], offset + 5, offset + 15)
+    report = build_package(store, [REV_HOME, REV_NEWS])
+    assert report["ok"] is False
+    assert report["damaged"] is True
+    assert store.current_result() is None
+
+    hits = report["damage_hits"]
+    assert len(hits) == 1
+    hit = hits[0]
+    assert hit["record_id"] == REV_HOME
+    assert hit["part"] == "header"
+    assert hit["region_id"] == region["id"]
+    assert hit["volume_name"] == "demo-vol1-revisits.warc"
+    assert hit["part_range"] == [offset, offset + header_len]
+
+    assert [a["record_id"] for a in report["affected_revisits"]] == [REV_HOME]
+    errors = [e for e in report["errors"] if e["code"] == "damaged-region"]
+    assert len(errors) == 1
+    assert errors[0]["record_id"] == REV_HOME
+    assert errors[0]["volume_id"] == volume["id"]
+    assert errors[0]["region_start"] == offset + 5
+    assert errors[0]["region_end"] == offset + 15
+
+    # The unrelated selected revisit stays unaffected in the chain display.
+    details = report["damage_chains"]
+    assert len(details) == 1 and details[0]["root_key"] == normalize_record_id(REV_HOME)
+
+
+def test_bad_region_in_data_block_and_exclusive_end(paths):
+    store = make_store(paths, "damagesession03")
+    load_good_volumes(store, paths)
+    offset, header_len, block_len, volume = record_ranges(store, REV_HOME)
+    block_start = offset + header_len
+    block_end = block_start + block_len
+
+    # [end, end+1) starts exactly at the block end -> no intersection.
+    add_bad_region(store, volume["id"], block_end, block_end + 10)
+    report = build_package(store, [REV_HOME])
+    assert report["ok"] is True, report["errors"]
+
+    # [block_end - 10, block_end) still touches the last byte of the block.
+    add_bad_region(store, volume["id"], block_end - 10, block_end)
+    report = build_package(store, [REV_HOME])
+    assert report["ok"] is False
+    hit = report["damage_hits"][0]
+    assert hit["part"] == "block"
+    assert hit["part_range"] == [block_start, block_end]
+
+
+def test_bad_region_only_blocks_chains_that_use_it(paths):
+    store = make_store(paths, "damagesession04")
+    load_good_volumes(store, paths)
+    home_offset, _, _, volume = record_ranges(store, REV_HOME)
+    add_bad_region(store, volume["id"], home_offset, home_offset + 4)
+
+    # Selection that never consults the damaged record: builds normally.
+    unrelated = build_package(store, [REV_NEWS, REV_ABOUT])
+    assert unrelated["ok"] is True, unrelated["errors"]
+    assert unrelated["damaged"] is False
+
+    # Adding the damaged revisit blocks the package, naming only it.
+    report = build_package(store, [REV_NEWS, REV_HOME])
+    assert report["ok"] is False
+    assert report["damaged"] is True
+    assert {a["record_id"] for a in report["affected_revisits"]} == {REV_HOME}
+    named = {e.get("record_id") for e in report["errors"] if e["code"] == "damaged-region"}
+    assert named == {REV_HOME}
+
+
+def test_damaged_chain_is_reported_with_volume_and_offsets(paths):
+    store = make_store(paths, "damagesession05")
+    load_good_volumes(store, paths)
+    _, _, _, volume = record_ranges(store, REV_HOME)
+    add_bad_region(store, volume["id"], 600, 620)
+
+    report = build_package(store, [REV_HOME_LATER])
+    assert report["ok"] is False
+    chain = report["damage_chains"][0]["chain"]
+    assert [row["record_key"] for row in chain] == [
+        normalize_record_id(REV_HOME_LATER),
+        normalize_record_id(REV_HOME),
+        normalize_record_id(ORIG_HOME),
+    ]
+    # The chain is traced through the actual copies used, one per volume.
+    assert chain[0]["volume_name"] == "demo-vol1-revisits.warc"
+    assert chain[2]["volume_name"] == "demo-vol2-originals.warc"
+    assert chain[1]["hit_parts"], chain[1]
+    assert "坏区" in chain[1]["hit_parts"][0]
+
+
+def test_healthy_duplicate_copy_is_used_despite_damage_elsewhere(paths, tmp_path):
+    body = b"duplicated original body\n" * 4
+    orig = "<urn:uuid:eee00001>"
+    rev = "<urn:uuid:eee00002>"
+    src = tmp_path / "dup-source.warc"
+    write_custom_warc(
+        str(src),
+        [
+            {"type": "response", "id": orig, "body": body},
+            {
+                "type": "revisit",
+                "id": rev,
+                "refers_to": orig,
+                "body": body,
+                "digest": "sha1:" + hashlib.sha1(body).hexdigest(),
+            },
+        ],
+    )
+    store = make_store(paths, "dupsession000001")
+    first = store.import_volume_path(str(src), "copy-a.warc")
+    # Same file uploaded again: the record exists in two volumes.
+    second = store.import_volume_path(str(src), "copy-b.warc")
+
+    # Damage only the second copy's first record.
+    index = store.load_index()
+    entry = index["records"][normalize_record_id(rev)]
+    assert len(entry["locations"]) == 2
+    copy_b = next(l for l in entry["locations"] if l["volume_id"] == second["id"])
+    add_bad_region(store, second["id"], copy_b["offset"], copy_b["offset"] + 8)
+    assert list_bad_regions(store)
+
+    # The builder reads the first copy, which is healthy -> package is fine.
+    report = build_package(store, [rev])
+    assert report["ok"] is True, report["errors"]
+    record = read_output_records(store.current_result()["path"])[0]
+    assert record["body"] == body
+
+
+def test_published_package_not_withdrawn_by_late_damage(paths):
+    store = make_store(paths, "publishsession01")
+    load_good_volumes(store, paths)
+    report = build_package(store, [REV_HOME])
+    assert report["ok"] is True
+    published = store.current_result()
+    assert published and os.path.exists(published["path"])
+
+    _, _, _, volume = record_ranges(store, REV_HOME)
+    add_bad_region(store, volume["id"], 0, 16)
+    retry = build_package(store, [REV_HOME])
+    assert retry["ok"] is False and retry["damaged"] is True
+
+    still = store.current_result()
+    assert still is not None
+    assert still["stored_name"] == published["stored_name"]
+    assert os.path.exists(still["path"])
+
+    # A later successful build (e.g. after removing the region) publishes a
+    # new file and still leaves the old one intact.
+    region = list_bad_regions(store)[0]
+    remove_bad_region(store, region["id"])
+    rebuilt = build_package(store, [REV_HOME])
+    assert rebuilt["ok"] is True
+    assert os.path.exists(published["path"])
+    assert rebuilt["result"]["stored_name"] != published["stored_name"]
+
+
+def test_registration_during_build_blocks_commit_but_unrelated_does_not(
+    paths, monkeypatch
+):
+    """A registration landing mid-build is honoured at the commit point.
+
+    The build is paused by a hook in the write phase (after the initial
+    snapshot and while records are streamed) to register a bad region.  A
+    region on the built chain must abort the not-yet-published package.
+    """
+    import app.core as core
+
+    store = make_store(paths, "inflightsession1")
+    load_good_volumes(store, paths)
+    _, _, _, volume = record_ranges(store, REV_HOME)
+
+    original = core._load_output_headers
+    registered = {"done": False}
+
+    def hook(*args, **kwargs):
+        if not registered["done"]:
+            registered["done"] = True
+            add_bad_region(store, volume["id"], 0, 8, "生成期间登记")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(core, "_load_output_headers", hook)
+    report = build_package(store, [REV_HOME])
+    assert registered["done"] is True
+    assert report["ok"] is False
+    assert report["damaged"] is True
+    assert any(e.get("damage_phase") == "commit" for e in report["errors"])
+    assert store.current_result() is None
+    assert not [
+        n for n in os.listdir(store.output_dir) if n.startswith(".staging")
+    ]
+
+
+def test_unrelated_registration_during_build_does_not_abort(paths, monkeypatch):
+    import app.core as core
+
+    store = make_store(paths, "inflightsession2")
+    load_good_volumes(store, paths)
+    other_offset, _, _, other_volume = record_ranges(store, REV_NEWS)
+
+    original = core._load_output_headers
+    registered = {"done": False}
+
+    def hook(*args, **kwargs):
+        if not registered["done"]:
+            registered["done"] = True
+            # Damages REV_NEWS's header; the built package only uses REV_HOME.
+            add_bad_region(store, other_volume["id"], other_offset, other_offset + 8)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(core, "_load_output_headers", hook)
+    report = build_package(store, [REV_HOME])
+    assert registered["done"] is True
+    assert report["ok"] is True, report["errors"]
+    assert report["damaged"] is False
+    assert store.current_result() is not None
+
+
+def test_registration_is_not_blocked_by_a_running_build(paths):
+    """The damage lock is independent from the long-held session lock."""
+    store = make_store(paths, "lockchecksession")
+    store.import_volume_path(paths["samples"]["demo-vol1-revisits.warc"])
+    index = store.load_index()
+    volume = index["volumes"][0]
+
+    started = threading.Event()
+    release = threading.Event()
+    result = {}
+
+    def hold_session_lock():
+        with store.lock():
+            started.set()
+            release.wait(10)
+
+    worker = threading.Thread(target=hold_session_lock)
+    worker.start()
+    try:
+        assert started.wait(5)
+        t0 = time.time()
+        region = add_bad_region(store, volume["id"], 100, 120, "并发生成期间")
+        elapsed = time.time() - t0
+        result["ok"] = True
+        assert region["id"]
+        assert elapsed < 2.0, f"registration waited {elapsed:.1f}s for the build lock"
+    finally:
+        release.set()
+        worker.join(10)
+
+
+def test_lazy_extent_lookup_for_old_index_without_rescan(paths):
+    """Sessions indexed by an earlier version get extents from one header read."""
+    store = make_store(paths, "legacyindex0001")
+    volume = store.import_volume_path(paths["samples"]["demo-vol1-revisits.warc"])
+    index = store.load_index()
+    for entry in index["records"].values():
+        entry.pop("header_len", None)
+        entry.pop("block_len", None)
+        for loc in entry.get("locations") or []:
+            loc.pop("header_len", None)
+            loc.pop("block_len", None)
+    store.save_index(index)
+
+    path = store.volume_path(volume)
+    header_len, block_len = read_record_extent(path, 0)
+    assert header_len == 512 and block_len == 141
+
+    add_bad_region(store, volume["id"], 0, 8)
+    store.import_volume_path(paths["samples"]["demo-vol2-originals.warc"])
+    report = build_package(store, [REV_HOME])
+    assert report["ok"] is False
+    hit = report["damage_hits"][0]
+    assert hit["record_key"] == normalize_record_id(REV_HOME)
+    assert hit["part"] == "header"
+    # The lazily learned extents were persisted into the existing index.
+    refreshed = store.load_index()
+    assert refreshed["records"][normalize_record_id(REV_HOME)]["header_len"] == 512
+
+
+def test_damage_json_api(client, paths):
+    sid = client.post("/api/sessions").get_json()["sid"]
+    with open(paths["samples"]["demo-vol1-revisits.warc"], "rb") as fh:
+        client.post(
+            f"/api/sessions/{sid}/volumes",
+            data={"files": [(fh, "demo-vol1-revisits.warc")]},
+            content_type="multipart/form-data",
+        )
+    state = client.get(f"/api/sessions/{sid}").get_json()
+    volume = state["volumes"][0]
+
+    bad = client.post(
+        f"/api/sessions/{sid}/damage",
+        json={"volume_id": volume["id"], "start": -3, "end": 10},
+    )
+    assert bad.status_code == 400 and bad.get_json()["ok"] is False
+    bad = client.post(
+        f"/api/sessions/{sid}/damage", json={"volume_id": "nope", "start": 0, "end": 4}
+    )
+    assert bad.status_code == 400
+
+    resp = client.post(
+        f"/api/sessions/{sid}/damage",
+        json={"volume_id": volume["id"], "start": 512, "end": 520, "note": "api"},
+    )
+    assert resp.status_code == 201
+    region = resp.get_json()["region"]
+    listed = client.get(f"/api/sessions/{sid}/damage").get_json()["regions"]
+    assert [r["id"] for r in listed] == [region["id"]]
+
+    page = client.get(f"/s/{sid}")
+    assert page.status_code == 200
+    assert "卷内坏区登记".encode() in page.data
+
+    resp = client.delete(f"/api/sessions/{sid}/damage/{region['id']}")
+    assert resp.status_code == 200
+    assert client.get(f"/api/sessions/{sid}/damage").get_json()["regions"] == []
+    assert client.delete(f"/api/sessions/{sid}/damage/{region['id']}").status_code == 404
+
+
+def test_damage_demo_page_shows_hits(client):
+    sid = client.post("/api/sessions").get_json()["sid"]
+    resp = client.post(f"/s/{sid}/demo/damage", follow_redirects=True)
+    assert resp.status_code == 200
+    text = resp.data.decode("utf-8")
+    assert "整包未生成" in text
+    assert "受坏区影响的所选复访" in text
+    assert "命中的记录 / 卷 / 坏区" in text
+    assert "整条复访引用链核对" in text
+    assert "damaged-region" in text
+    assert "22222222-0000-4000-8000-000000000001" in text
+    assert "demo-vol1-revisits.warc" in text
+    # The bad region row is rendered in the registry table.
+    assert "演示：复访卷内一段模拟坏区" in text
