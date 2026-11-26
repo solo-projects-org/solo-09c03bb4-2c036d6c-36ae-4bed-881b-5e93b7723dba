@@ -1,0 +1,32 @@
+services:
+  warc-handover:
+    build: .
+    image: warc-handover:1.0
+    container_name: warc-handover
+    # 服务内存硬上限：256 MiB。大正文全程分块流式落盘/回写，
+    # 单条 300 MiB 正文的还原也不会抬升堆内存。
+    mem_limit: 256m
+    memswap_limit: 512m
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+      # 同时映射到常见的 Flask 5000 端口，宿主访问 http://localhost:5000
+      - "5000:8000"
+    environment:
+      DATA_DIR: /data
+      PORT: "8000"
+    volumes:
+      - warc-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).status == 200 else 1)"
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 8s
+
+volumes:
+  warc-data:

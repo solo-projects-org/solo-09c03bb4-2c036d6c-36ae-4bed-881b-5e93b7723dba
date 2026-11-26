@@ -1,0 +1,40 @@
+WARC/1.1
+WARC-Type: response
+WARC-Record-ID: <urn:uuid:11111111-0000-4000-8000-000000000001>
+WARC-Date: 2026-01-10T12:00:00Z
+WARC-Target-URI: http://demo.archive.test/home
+WARC-Payload-Digest: sha1:73FFFK4SGY4R3GIJIFVDS3C5IGHZ5MIN
+WARC-Block-Digest: sha1:SQQKSLCQNOP3STV5BWGKGQCMYZ2AFD6Q
+Content-Type: application/http; msgtype=response
+Content-Length: 297
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 192
+X-Demo-Volume: original
+
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>演示首页</title></head>
+<body><h1>档案馆演示页面</h1><p>这是原始卷中的首页正文。</p></body></html>
+
+
+WARC/1.1
+WARC-Type: response
+WARC-Record-ID: <urn:uuid:11111111-0000-4000-8000-000000000002>
+WARC-Date: 2026-01-11T12:00:00Z
+WARC-Target-URI: http://demo.archive.test/news
+WARC-Payload-Digest: sha1:C74264KJPHZRUACGL3ZUHOUA3ABSJYHH
+WARC-Block-Digest: sha1:XFSQRGVF6KPAAF3B3VZNA6Q53X4ZOU6Q
+Content-Type: application/http; msgtype=response
+Content-Length: 316
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 210
+X-Demo-Volume: original
+
+新闻正文：离线阅览室系统完成 WARC 复访交接演练。
+新闻正文：离线阅览室系统完成 WARC 复访交接演练。
+新闻正文：离线阅览室系统完成 WARC 复访交接演练。
+
+

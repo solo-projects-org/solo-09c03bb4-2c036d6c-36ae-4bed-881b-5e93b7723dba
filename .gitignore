@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+.stress-tmp/
+scratch/
+*.warc.tmp
+.DS_Store
+/warc-e2e-*

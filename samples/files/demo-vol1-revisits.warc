@@ -1,0 +1,99 @@
+WARC/1.1
+WARC-Type: revisit
+WARC-Record-ID: <urn:uuid:22222222-0000-4000-8000-000000000001>
+WARC-Date: 2026-03-01T09:00:00Z
+WARC-Target-URI: http://demo.archive.test/home
+WARC-Profile: http://netpreserve.org/warc/1.1/revisit/identical-payload-digest
+WARC-Refers-To: <urn:uuid:11111111-0000-4000-8000-000000000001>
+WARC-Payload-Digest: sha1:73FFFK4SGY4R3GIJIFVDS3C5IGHZ5MIN
+WARC-Block-Digest: sha1:RKPNJ5JYLZ27SA6DEY37XB2BNO6UYJEX
+Content-Type: application/http; msgtype=response
+Content-Length: 141
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 192
+X-Demo-Volume: revisit
+X-Revisit-Label: home-first-revisit
+
+
+
+WARC/1.1
+WARC-Type: revisit
+WARC-Record-ID: <urn:uuid:22222222-0000-4000-8000-000000000002>
+WARC-Date: 2026-05-01T09:30:00Z
+WARC-Target-URI: http://demo.archive.test/home
+WARC-Profile: http://netpreserve.org/warc/1.1/revisit/identical-payload-digest
+WARC-Refers-To: <urn:uuid:22222222-0000-4000-8000-000000000001>
+WARC-Payload-Digest: sha1:73FFFK4SGY4R3GIJIFVDS3C5IGHZ5MIN
+WARC-Block-Digest: sha1:QFWEAHW6HAUVOGWADDJQ73K4UU4N5UR2
+Content-Type: application/http; msgtype=response
+Content-Length: 154
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 192
+X-Demo-Volume: revisit
+X-Revisit-Label: home-second-revisit-via-revisit
+
+
+
+WARC/1.1
+WARC-Type: revisit
+WARC-Record-ID: <urn:uuid:22222222-0000-4000-8000-000000000003>
+WARC-Date: 2026-03-02T10:15:00Z
+WARC-Target-URI: http://demo.archive.test/news
+WARC-Profile: http://netpreserve.org/warc/1.1/revisit/identical-payload-digest
+WARC-Refers-To: <urn:uuid:11111111-0000-4000-8000-000000000002>
+WARC-Payload-Digest: sha1:C74264KJPHZRUACGL3ZUHOUA3ABSJYHH
+WARC-Block-Digest: sha1:MZ6MM67T35C7DT4VG5KTJIZJNERUAFPS
+Content-Type: application/http; msgtype=response
+Content-Length: 140
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 210
+X-Demo-Volume: revisit
+X-Revisit-Label: news-cross-volume
+
+
+
+WARC/1.1
+WARC-Type: revisit
+WARC-Record-ID: <urn:uuid:22222222-0000-4000-8000-000000000004>
+WARC-Date: 2026-03-03T11:45:00Z
+WARC-Target-URI: http://demo.archive.test/about
+WARC-Profile: http://netpreserve.org/warc/1.1/revisit/identical-payload-digest
+WARC-Refers-To: <urn:uuid:11111111-0000-4000-8000-000000000003>
+WARC-Payload-Digest: sha1:JFCTFJ6Q74GPGDKCQLVEJLPVBREWH24G
+WARC-Block-Digest: sha1:YWIMZQK2L43SI35IWGCS23GBNR34REYY
+Content-Type: application/http; msgtype=response
+Content-Length: 139
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 98
+X-Demo-Volume: revisit
+X-Revisit-Label: about-same-volume
+
+
+
+WARC/1.1
+WARC-Type: response
+WARC-Record-ID: <urn:uuid:11111111-0000-4000-8000-000000000003>
+WARC-Date: 2026-02-20T08:00:00Z
+WARC-Target-URI: http://demo.archive.test/about
+WARC-Payload-Digest: sha1:JFCTFJ6Q74GPGDKCQLVEJLPVBREWH24G
+WARC-Block-Digest: sha1:FNGH5IINF6UVORNX4TQEUTSFKOSH7CKJ
+Content-Type: application/http; msgtype=response
+Content-Length: 203
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 98
+X-Demo-Volume: original
+
+关于：本页与复访记录位于同一卷。
+关于：本页与复访记录位于同一卷。
+
+

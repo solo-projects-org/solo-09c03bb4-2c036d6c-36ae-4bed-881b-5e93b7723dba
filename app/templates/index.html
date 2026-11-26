@@ -1,0 +1,249 @@
+{% extends "base.html" %}
+{% block content %}
+
+{% macro byte_size(n) %}{% if n is none %}—{% elif n >= 1048576 %}{{ '%.1f'|format(n / 1048576) }} MiB{% elif n >= 1024 %}{{ '%.1f'|format(n / 1024) }} KiB{% else %}{{ n }} B{% endif %}{% endmacro %}
+
+<ol class="steps">
+  <li class="step {% if volumes %}done{% endif %}"><span>1</span> 上传多卷 WARC</li>
+  <li class="step-sep">→</li>
+  <li class="step {% if selected %}done{% endif %}"><span>2</span> 勾选复访记录并生成整包</li>
+  <li class="step-sep">→</li>
+  <li class="step {% if result %}done{% endif %}"><span>3</span> 下载可独立读取的 WARC 1.1</li>
+</ol>
+
+{# ---------------- report panel ---------------- #}
+<section id="report" class="report-anchor">
+  {% if report and report.ok and result %}
+  <div class="card report report-ok">
+    <div class="report-head">
+      <span class="report-icon">✓</span>
+      <div>
+        <h2>整包生成成功，可以移交</h2>
+        <p>已还原 {{ result.record_count }} 条所选记录，输出为仅含这些记录的 WARC 1.1 response。</p>
+      </div>
+    </div>
+    <dl class="result-meta">
+      <div><dt>文件</dt><dd><code>{{ result.download_name }}</code></dd></div>
+      <div><dt>WARC 大小</dt><dd>{{ byte_size(result.size) }}</dd></div>
+      <div><dt>正文总量</dt><dd>{{ byte_size(result.body_bytes) }}</dd></div>
+      <div><dt>SHA-256</dt><dd class="mono small break">{{ result.sha256 }}</dd></div>
+    </dl>
+    <a class="btn btn-primary btn-lg" href="{{ url_for('download', sid=sid) }}">⬇ 下载交接 WARC</a>
+    {% if report.warnings %}
+    <details class="warnings">
+      <summary>{{ report.warnings|length }} 条警告（不影响生成）</summary>
+      <ul>
+        {% for w in report.warnings %}<li>{{ w.message }}</li>{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  </div>
+  {% elif report and report.errors %}
+  <div class="card report report-err">
+    <div class="report-head">
+      <span class="report-icon">!</span>
+      <div>
+        <h2>整包未生成：{{ report.errors|length }} 个问题</h2>
+        <p>没有产生可下载文件。请按下列记录号补齐缺卷 / 修正后，沿用原勾选重试。</p>
+      </div>
+    </div>
+    <ul class="error-list">
+      {% for e in report.errors %}
+      <li class="error-item">
+        <span class="badge badge-err">{{ e.code }}</span>
+        <span>{{ e.message }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="report-actions">
+      <form method="post" action="{{ url_for('retry', sid=sid) }}">
+        <button class="btn btn-primary" type="submit">↻ 按原选择重试（{{ meta.selection|length }} 条）</button>
+      </form>
+      <a class="btn btn-ghost" href="#upload">↑ 去补齐缺卷</a>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+{# ---------------- upload + demos ---------------- #}
+<div class="grid-two">
+  <section class="card" id="upload">
+    <h2 class="card-title">① 上传 WARC 卷</h2>
+    <p class="hint">可一次选择多个未压缩的 <code>.warc</code>（WARC 1.1）文件；大文件直接流式落盘，不占内存。缺卷时可随时追加上传。</p>
+    <form method="post" action="{{ url_for('upload', sid=sid) }}" enctype="multipart/form-data" class="upload-form">
+      <input type="file" name="files" id="warcFiles" multiple accept=".warc" required>
+      <div class="btn-row">
+        <button class="btn btn-primary" type="submit">上传并扫描</button>
+        {% if meta.selection %}
+        <button class="btn btn-accent" type="submit" name="retry" value="1">
+          上传补齐卷，并按原选择（{{ meta.selection|length }} 条）重试
+        </button>
+        {% endif %}
+      </div>
+    </form>
+
+    <div class="volumes">
+      <h3>已载入卷（{{ volumes|length }}）</h3>
+      {% if volumes %}
+      <table class="table compact">
+        <thead><tr><th>卷文件</th><th>大小</th><th>记录数</th><th>状态</th></tr></thead>
+        <tbody>
+        {% for v in volumes %}
+          <tr>
+            <td class="break">{{ v.filename }}</td>
+            <td class="nowrap">{{ byte_size(v.size) }}</td>
+            <td class="num">{{ v.record_count }}</td>
+            <td>
+              {% if v.error %}<span class="badge badge-err" title="{{ v.error }}">解析异常</span>
+              {% else %}<span class="badge badge-ok">已扫描</span>{% endif %}
+              {% if v.warnings %}<span class="badge badge-warn" title="{{ v.warnings|join('; ') }}">{{ v.warnings|length }} 警告</span>{% endif %}
+            </td>
+          </tr>
+          {% if v.error %}<tr class="sub-row"><td colspan="4" class="error-text small">{{ v.error }}</td></tr>{% endif %}
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="empty">尚未上传任何卷。</p>
+      {% endif %}
+    </div>
+
+    <form method="post" action="{{ url_for('reset', sid=sid) }}" class="reset-form"
+          onsubmit="return confirm('清空当前会话已上传的卷、勾选和生成结果？');">
+      <button class="btn btn-link-danger" type="submit">清空当前会话，重新开始</button>
+    </form>
+  </section>
+
+  <section class="card demo-card">
+    <h2 class="card-title">网页演示样例</h2>
+    <p class="hint">样例由 <code>app/sample_data.py</code> 确定性生成，包含固定记录号，便于核对。</p>
+    <div class="demo-actions">
+      <form method="post" action="{{ url_for('demo', sid=sid, set_name='good') }}">
+        <button class="btn btn-outline" type="submit">▶ {{ demo_labels['good'] }}</button>
+      </form>
+      <form method="post" action="{{ url_for('demo', sid=sid, set_name='missing') }}">
+        <button class="btn btn-outline" type="submit">▶ {{ demo_labels['missing'] }}（立即报错）</button>
+      </form>
+      <form method="post" action="{{ url_for('demo', sid=sid, set_name='originals') }}">
+        <button class="btn btn-accent" type="submit">▶ {{ demo_labels['originals'] }}</button>
+      </form>
+      <form method="post" action="{{ url_for('demo', sid=sid, set_name='broken') }}">
+        <button class="btn btn-outline btn-danger-outline" type="submit">▶ {{ demo_labels['broken'] }}</button>
+      </form>
+    </div>
+    <div class="demo-flow hint">
+      推荐演练：点“缺卷演练”→ 看到缺引用错误与记录号 → 点“补齐缺卷”→ 整包成功 → 下载并用 warcio 核对。
+    </div>
+  </section>
+</div>
+
+{# ---------------- revisit selection table ---------------- #}
+<section class="card" id="records">
+  <div class="table-toolbar">
+    <h2 class="card-title no-margin">② 勾选要移交的 identical-payload-digest 复访（{{ revisit_rows|length }}）</h2>
+    <div class="toolbar-right">
+      <label class="select-all"><input type="checkbox" id="selectAll"> 全选当前列表</label>
+      <span class="selected-count">已选 <strong id="selectedCount">{{ selected|length }}</strong></span>
+      <button class="btn btn-primary" type="submit" form="buildForm" id="buildBtn">生成交接 WARC 整包</button>
+    </div>
+  </div>
+
+  <form method="post" action="{{ url_for('build', sid=sid) }}" id="buildForm">
+    {% if revisit_rows %}
+    <div class="table-scroll">
+      <table class="table records-table">
+        <thead>
+          <tr>
+            <th class="col-check"></th>
+            <th>复访记录号 WARC-Record-ID</th>
+            <th>网址 / 时间</th>
+            <th>HTTP</th>
+            <th>WARC-Refers-To 链</th>
+            <th>Payload 摘要</th>
+            <th>所在卷</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for r in revisit_rows %}
+          <tr class="record-row {% if r.key in error_keys %}row-error{% endif %}">
+            <td class="col-check">
+              <input type="checkbox" name="record_id" value="{{ r.key }}"
+                     class="record-check" {% if r.key in selected %}checked{% endif %}
+                     {% if not r.ipd %}disabled{% endif %}>
+            </td>
+            <td class="mono small break-all">{{ r.id }}
+              {% if r.key in error_keys %}<span class="badge badge-err">出错记录</span>{% endif %}
+              {% if r.http and not r.http.supported %}
+                <span class="badge badge-warn" title="{{ r.http.reasons|join(',') }}">分块/压缩·不处理</span>
+              {% endif %}
+            </td>
+            <td>
+              <div class="break">{{ r.uri or '—' }}</div>
+              <div class="muted small mono">{{ r.date or '—' }}</div>
+            </td>
+            <td class="nowrap">
+              {% if r.http and r.http.status_code %}
+                <span class="status status-{{ r.http.status_code // 100 }}">{{ r.http.status_code }}</span>
+              {% else %}<span class="muted">无 HTTP 头</span>{% endif %}
+            </td>
+            <td class="small">
+              {% if r.ref_state == 'missing' %}
+                <span class="badge badge-err">引用缺失</span>
+                <div class="mono break-all muted">→ {{ r.refers_to }}</div>
+              {% elif r.ref_state == 'present' %}
+                <span class="badge {% if r.ref_cross_volume %}badge-info{% else %}badge-ok{% endif %}">
+                  {% if r.ref_cross_volume %}跨卷{% else %}同卷{% endif %}
+                  → {{ r.ref_target_type }}
+                </span>
+                <div class="mono break-all muted">→ {{ r.refers_to }}</div>
+              {% else %}
+                <span class="badge badge-warn">无 Refers-To</span>
+              {% endif %}
+            </td>
+            <td class="mono tiny break-all">{{ r.payload_digest or '—' }}</td>
+            <td class="small break">{{ r.volume_name }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="empty">还没有可勾选的复访记录。请先上传卷或载入演示样例。</p>
+    {% endif %}
+  </form>
+
+  {% if other_rows %}
+  <details class="other-records">
+    <summary>其他记录（{{ other_rows|length }} 条：response / 非 IPD 复访 / 其他类型，不作为勾选移交对象）</summary>
+    <div class="table-scroll">
+      <table class="table compact">
+        <thead><tr><th>类型</th><th>记录号</th><th>网址</th><th>时间</th><th>说明</th></tr></thead>
+        <tbody>
+        {% for r in other_rows %}
+          <tr>
+            <td><span class="badge badge-type">{{ r.type }}</span></td>
+            <td class="mono small break-all">{{ r.id }}</td>
+            <td class="small break">{{ r.uri }}</td>
+            <td class="small mono muted">{{ r.date }}</td>
+            <td class="small">
+              {% if r.type == 'revisit' and not r.ipd %}非 identical-payload-digest Profile，不可选
+              {% elif r.type == 'response' %}正文提供方{% if r.http and not r.http.supported %} · <span class="error-text">分块/压缩，不处理</span>{% endif %}
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</section>
+
+<section class="card api-hint">
+  <h2 class="card-title">接口与核对</h2>
+  <p class="hint">自动化接口：<code>POST /api/sessions</code> 建会话，<code>POST /api/sessions/&lt;sid&gt;/volumes</code> 传卷，
+  <code>POST /api/sessions/&lt;sid&gt;/build</code> 提交 <code>{"record_ids":[...]}</code>，成功后访问返回的 <code>download_url</code>。
+  可用 warcio <code>ArchiveIterator</code> 逐条解析下载包核对记录号、网址、时间、状态行、响应头与正文 SHA-1。</p>
+</section>
+
+{% endblock %}

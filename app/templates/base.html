@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}WARC 复访交接台 · 离线阅览室{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>">
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <div class="brand">
+      <span class="brand-mark">档</span>
+      <div>
+        <h1>WARC 复访交接台</h1>
+        <p class="brand-sub">去重网页移交离线阅览室 · identical-payload-digest 正文还原</p>
+      </div>
+    </div>
+    <div class="session-chip" title="会话编号保存在网址中，刷新或换卷后勾选不丢失">
+      会话 <code>{{ sid }}</code>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer wrap">
+  <p>Flask + warcio · 仅接收未压缩 WARC 1.1 · 只处理 identical-payload-digest 复访与未分块、未压缩的 HTTP 响应</p>
+  <p class="muted">大数据体采用分块流式落盘与回写，服务内存上限 256 MiB，可还原单条 300 MiB 正文。</p>
+</footer>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

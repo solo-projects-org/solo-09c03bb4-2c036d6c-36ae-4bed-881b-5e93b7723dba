@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+data
+.stress-tmp
+scratch
+tests
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
